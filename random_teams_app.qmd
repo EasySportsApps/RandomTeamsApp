@@ -1,0 +1,786 @@
+---
+title: "RandomTeamsApp v2.0"
+lang: en
+format:
+  html:
+    theme: cosmo
+    mainfont: "Inter, Segoe UI, system-ui, sans-serif"
+    fontsize: 1rem
+    linestretch: 1.6
+    page-layout: full
+    grid:
+      sidebar-width: 0px
+      body-width: 1300px
+      margin-width: 400px
+      gutter-width: 40px
+    toc: false
+    number-sections: false
+    anchor-sections: false
+---
+
+```{ojs}
+//| echo: false
+{
+  // Excel and CSV library
+  let cargaXL = null;
+  const excel = () => cargaXL = cargaXL || import("https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs").catch(() => { cargaXL = null; throw new Error("The Excel library could not be loaded. Check your internet connection."); });
+
+  // Columns, positions by sport and categories
+  const COLS = ["ID", "Player", "Sport", "Team", "Category", "Position"];
+  const POSIC = {
+    "Basketball": ["Point guard", "Shooting guard", "Small forward", "Power forward", "Center"],
+    "Field hockey": ["Goalkeeper", "Left defender", "Right defender", "Left midfielder", "Center midfielder", "Right midfielder", "Left inner", "Right inner", "Left forward", "Center forward", "Right forward"],
+    "Handball": ["Goalkeeper", "Left back", "Center back", "Right back", "Left wing", "Right wing", "Pivot"],
+    "Roller hockey": ["Goalie", "Left defender", "Right defender", "Left wing", "Right wing", "Center"],
+    "Rugby": ["Prop", "Hooker", "Lock", "Flanker", "Number 8", "Scrum half", "Fly half", "Wing", "Centre", "Full back"],
+    "Soccer": ["Goalkeeper", "Left back", "Center back", "Right back", "Defensive midfield", "Central midfield", "Attacking midfield", "Left wing", "Right wing", "Striker"],
+    "Volleyball": ["Setter", "Opposite hitter", "Outside hitter", "Middle blocker", "Libero"],
+    "Water polo": ["Goalkeeper", "Left flat", "Point", "Right flat", "Left wing", "Right wing", "Hole set"]
+  };
+  const CATEG = ["Senior", "U-20", "U-18", "U-16", "U-14", "U-12", "U-10", "U-8"];
+
+  // Demo list (fictitious names)
+  const DEMO = [
+    ["Volley Club Horizon", "Marco Bianchi|Setter, Erik Svensson|Opposite hitter, Pierre Dubois|Middle blocker, Hans Meier|Outside hitter, Luís Silva|Opposite hitter, Ivan Petrov|Outside hitter, Liam O'Connor|Libero, Jürgen Baumann|Middle blocker, Kenji Tanaka|Middle blocker, Dimitris Papadopoulos|Outside hitter, Carlos Mendoza|Libero, Mateusz Kowalski|Setter, Ahmed El-Sayed|Middle blocker, Nikolai Ivanov|Outside hitter"],
+    ["Club de Voleibol Altezza", "Lars Christensen|Setter, Pablo Fernández|Setter, Antoine Lefevre|Libero, Seong-Min Kim|Libero, Giorgio Conti|Middle blocker, Sven Larsson|Middle blocker, Mikhail Volkov|Middle blocker, Juan Hernández|Middle blocker, Tomás Rivera|Outside hitter, Elias Abrahamsen|Outside hitter, Patrick Müller|Outside hitter, Stefan Huber|Outside hitter, Roman Pavlov|Opposite hitter, Yoann Blanc|Opposite hitter"]
+  ];
+  const demo = () => DEMO.flatMap(([t, l]) => l.split(", ").map(x => [t, ...x.split("|")])).map(([t, n, p], i) => ({ID: i + 1, Player: n, Sport: "Volleyball", Team: t, Category: "Senior", Position: p}));
+
+  // Filter labels and group colors
+  const TODOS = {Sport: "All sports", Team: "All teams", Category: "All categories", Position: "All positions"};
+  const COLG = ["#107dc1", "#cc1237", "#247a4c", "#b45309", "#6d4bb8", "#0f766e", "#b0307f", "#475569"];
+
+  // App state
+  const st = {jug: [], orden: "ID", asc: true, busca: "", sel: new Set(), borrados: [], edita: null, ausentes: new Set(), igual: false, k: 2, grupos: null};
+
+  // Session storage: the list survives a page reload and is removed when the tab is closed
+  const CLAVE = "random_teams_app";
+  const recordar = () => { try { sessionStorage.setItem(CLAVE, JSON.stringify({jug: st.jug, k: st.k, igual: st.igual})); } catch (e) {} };
+  try { const g = JSON.parse(sessionStorage.getItem(CLAVE)); if (g && Array.isArray(g.jug)) Object.assign(st, {jug: g.jug, k: g.k || 2, igual: !!g.igual}); } catch (e) {}
+
+  // Utilities
+  const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const cmp = (a, b) => typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b), undefined, {sensitivity: "base", numeric: true});
+  const unicos = c => [...new Set(st.jug.map(j => j[c]).filter(Boolean))].sort(cmp);
+  const llano = s => String(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const pl = (n, s) => `${n} ${s}${n === 1 ? "" : "s"}`;
+  const dos = x => String(x).padStart(2, "0");
+  const hoy = () => { const d = new Date(); return `${d.getFullYear()}-${dos(d.getMonth() + 1)}-${dos(d.getDate())}`; };
+  const baraja = v => { const a = v.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+  // Random assignment: leftover players go to the smallest groups, so group sizes never differ by more than one
+  function repartir(jug, k, igual) {
+    const g = Array.from({length: k}, () => []);
+    const bloques = igual ? [...new Set(jug.map(j => j.Position))].sort(cmp).map(p => jug.filter(j => j.Position === p)) : [jug];
+    bloques.forEach(b => {
+      const m = baraja(b), base = Math.floor(m.length / k), resto = m.length % k;
+      const extra = new Set(baraja(g.map((_, i) => i)).sort((a, c) => g[a].length - g[c].length).slice(0, resto));
+      g.forEach((x, i) => x.push(...m.splice(0, base + (extra.has(i) ? 1 : 0))));
+    });
+    return g.map(x => x.sort((a, b) => (igual ? cmp(a.Position, b.Position) : 0) || a.ID - b.ID));
+  }
+
+  // Icons and logo
+  const svgIc = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  const IC = {
+    reset: svgIc(`<path d="M4 12a8 8 0 1 0 3-6.2"/><path d="M4 4v5h5"/>`),
+    borrar: svgIc(`<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>`),
+    equipo: svgIc(`<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.6 2.6-6 6-6s6 2.4 6 6"/><path d="M16 5.2a3 3 0 0 1 0 5.6M17.5 14.4c2.2.7 3.5 2.7 3.5 5.6"/>`),
+    azar: svgIc(`<path d="M3 7h3.5c5 0 6 10 11 10H21M3 17h3.5c1.6 0 2.8-1 3.8-2.4M13.7 9.4C14.7 8 15.9 7 17.5 7H21"/><path d="M18.5 4.5L21 7l-2.5 2.5M18.5 14.5L21 17l-2.5 2.5"/>`),
+    subir: svgIc(`<path d="M12 16V4M7.5 8.5L12 4l4.5 4.5M4 15v5h16v-5"/>`),
+    bajar: svgIc(`<path d="M12 4v12M7.5 11.5L12 16l4.5-4.5M4 15v5h16v-5"/>`),
+    mas: svgIc(`<path d="M12 5v14M5 12h14"/>`),
+    menos: svgIc(`<path d="M5 12h14"/>`),
+    editar: svgIc(`<path d="M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19z"/><path d="M13.5 7l3.5 3.5"/>`),
+    numerar: svgIc(`<path d="M4.5 9H20M4 15H19.5M10 3.5L7.5 20.5M16.5 3.5L14 20.5"/>`),
+    sobre: svgIc(`<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3.5 7l8.5 6.5L20.5 7"/>`),
+    info: svgIc(`<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.5v.1"/>`),
+    proyecto: svgIc(`<rect x="3" y="4" width="6" height="5" rx="1"/><rect x="15" y="4" width="6" height="5" rx="1"/><rect x="9" y="15" width="6" height="5" rx="1"/><path d="M9 6.5h6M7 9l3.5 6M17 9l-3.5 6"/>`),
+    licencia: svgIc(`<circle cx="12" cy="12" r="9"/><path d="M15 9.7a3.7 3.7 0 1 0 0 4.6"/>`),
+    candado: svgIc(`<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>`),
+    lupa: svgIc(`<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>`),
+    copiar: svgIc(`<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>`),
+    archivo: svgIc(`<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5"/><path d="M8.5 12.5h7v5h-7zM12 12.5v5"/>`),
+    demo: svgIc(`<path d="M9 4H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"/><rect x="9" y="2.5" width="6" height="4" rx="1"/><path d="M9 11.5h6M9 16h6"/>`),
+    alta: svgIc(`<circle cx="9.5" cy="8" r="3.5"/><path d="M3 20.5c0-4 2.8-6.5 6.5-6.5 1.7 0 3.2.5 4.3 1.4M18.5 13v7M15 16.5h7"/>`),
+    deshacer: svgIc(`<path d="M8.5 13.5L4 9l4.5-4.5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>`)
+  };
+
+  const CAMISETA = "M-8.5-11.5L-3.8-13.5Q0-9.5 3.8-13.5L8.5-11.5L14-4.5L9-.8L8.3-2V12.5H-8.3V-2L-9-.8L-14-4.5Z";
+  const camiseta = (x, y, s, color, giro, borde) => `<path transform="translate(${x} ${y}) rotate(${giro || 0}) scale(${s})" d="${CAMISETA}" fill="${color}" stroke="${borde || color}" stroke-width="${borde ? 3 / s : 1}" stroke-linejoin="round"/>`;
+  const MARCA = `<g fill="none" stroke="#f7c37f" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"><path d="M37 21C50 21 45 59 58 59H70M37 59C50 59 45 21 58 21H70"/><path d="M63.5 13.5L71 21L63.5 28.5M63.5 51.5L71 59L63.5 66.5"/></g>${camiseta(17, 21, 1.02, "#3fa0e0")}${camiseta(17, 59, 1.02, "#ef4a68")}`;
+  const LOGO = `<svg viewBox="0 0 80 80" aria-hidden="true">${MARCA}</svg>`;
+  const EQUIPACIONES = `<svg class="cpt-ini-i" viewBox="0 0 120 62" aria-hidden="true">${camiseta(27, 35, 1.6, "#107dc1", -14)}${camiseta(93, 35, 1.6, "#cc1237", 14)}${camiseta(60, 32, 2, "#f0a94e", 0, "#eef6fb")}</svg>`;
+  const PETO = `<svg viewBox="-15 -15 30 29" aria-hidden="true">${camiseta(0, 0, 1, "currentColor")}</svg>`;
+
+  // Styles
+  const CSS = `
+  .cpt{--azul:#107dc1;--azul-c:#c4e0f2;--azul-osc:#0d6aa6;--rojo:#cc1237;--rojo-c:#f7d0d8;--rojo-osc:#a60e2c;--texto:#334155;--suave:#64748b;
+       --borde:#dee2e6;--fondo:#f8fafc;--eq:var(--azul);--eq-c:var(--azul-c);--eq-osc:var(--azul-osc);
+       --xl:30px;--l:20px;--m:16px;--b:15px;--s:13px;
+       font-family:"Inter","Segoe UI",system-ui,sans-serif;font-size:var(--b);line-height:1.5;color:var(--texto);margin:1rem 0 2rem}
+  .cpt *,.cpt *::before,.cpt *::after{box-sizing:border-box}
+  .cpt [hidden]{display:none!important}
+  .cpt p{margin:0 0 .75rem;color:var(--texto)}
+  .cpt p:last-child{margin-bottom:0}
+  .cpt ul{margin:0 0 .75rem;padding-left:20px}
+  .cpt ul:last-child{margin-bottom:0}
+  .cpt li{margin:0 0 4px}
+  .cpt li>ul{margin:4px 0 0}
+  .cpt a{color:var(--azul);text-decoration:none}
+  .cpt a:hover{text-decoration:underline}
+
+  /* Header */
+  #title-block-header{display:none}
+  /* Below 1100 px, Quarto's grid reserves a right margin that makes the page overflow */
+  @media (max-width:1100px){#quarto-content{display:block!important;padding:0 24px!important}#quarto-content>main{margin-left:0!important;margin-right:0!important;padding-left:0!important;padding-right:0!important;max-width:none!important}}
+  .cpt{margin-top:0;--marino:#0b3552;--pista:#f7c37f}
+  .cpt-cab{position:relative;overflow:hidden;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 24px;margin:0 0 12px;padding:12px 20px;border-radius:10px;background:var(--marino);color:#fff}
+  .cpt-marca{position:relative;display:flex;align-items:center;gap:16px;min-width:0}
+  .cpt-marca svg{width:66px;height:66px;flex:none}
+  .cpt-tit{display:flex;align-items:center;gap:10px;font-weight:700;font-size:var(--xl);line-height:1;letter-spacing:-.02em}
+  .cpt-tit em{font-style:normal;color:var(--pista)}
+  .cpt-ver{font-size:var(--s);line-height:1;padding:4px 8px;border-radius:5px;background:var(--pista);color:var(--marino);letter-spacing:0}
+  .cpt-lema{font-size:var(--b);color:#d5e3ec;margin-top:5px;line-height:1.35}
+  .cpt-cab-d{position:relative;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+  .cpt-cab-b{display:flex;gap:8px}
+  .cpt-enl{display:flex;flex-wrap:wrap;gap:2px 16px;font-size:var(--s);color:#d5e3ec}
+  .cpt .cpt-enl a{color:#fff;text-decoration:underline;text-decoration-color:rgba(255,255,255,.4);text-underline-offset:2px}
+  .cpt .cpt-enl a:hover{text-decoration-color:#fff}
+  .cpt-tabs{display:flex;padding:3px;border-radius:8px;background:rgba(255,255,255,.13)}
+  .cpt-tabs .cpt-btn{min-width:92px;min-height:36px;border:0;background:none!important;color:#fff!important}
+  .cpt-tabs .cpt-btn svg{width:20px;height:20px}
+  .cpt-tabs .cpt-btn[aria-selected=true]{background:#fff!important;color:var(--marino)!important}
+  .cpt-cab .cpt-rei{min-height:42px;border-color:rgba(255,255,255,.5)!important;background:none!important;color:#fff!important}
+  @media (hover:hover){.cpt-cab .cpt-rei:hover,.cpt-tabs .cpt-btn:hover:not([aria-selected=true]){background:rgba(255,255,255,.14)!important}}
+  .cpt-cab .cpt-btn{box-shadow:none!important}
+  .cpt-cab .cpt-btn:active:not([aria-selected=true]){background:var(--pista)!important;color:var(--marino)!important}
+  .cpt-cab .cpt-btn:focus-visible{outline:3px solid var(--pista)}
+  .cpt-tit,.cpt-cab .cpt-btn{white-space:nowrap}
+  @media (max-width:359px){.cpt-tabs .cpt-btn svg{display:none}}
+  @media (max-width:960px){
+    .cpt-cab{gap:12px}.cpt-cab-d{align-items:stretch;width:100%}.cpt-tabs{flex:1}.cpt-tabs .cpt-btn{flex:1;min-width:0}
+  }
+  @media (max-width:600px){
+    #quarto-content{padding:0 12px!important}
+    .cpt-cab{padding:14px}
+    .cpt-marca{gap:12px}.cpt-marca svg{width:52px;height:52px}
+    .cpt-tit{font-size:clamp(16px,calc((100vw - 172px)/9.4),26px);gap:8px}   .cpt-ver{padding:3px 6px}
+    .cpt-lema{font-size:var(--s);margin-top:4px;text-wrap:balance}
+    .cpt-cab .cpt-btn{padding:6px 10px}
+    .cpt-enl{gap:4px 9px;letter-spacing:-.01em}.cpt-enl .cpt-et{display:none}
+  }
+  .cpt-rei{padding:6px 14px}
+  .cpt-sm{display:none}
+  @media (max-width:760px){.cpt .cpt-tabs svg,.cpt-rei span{display:none}.cpt-tabs .cpt-btn{flex:1 1 auto}.cpt-cab .cpt-rei{min-width:44px;padding:6px}}
+  @media (max-width:400px){.cpt-tabs .cpt-lg{display:none}.cpt-tabs .cpt-sm{display:inline}}
+
+  /* Buttons */
+  .cpt-btn{font:inherit;font-size:var(--b);font-weight:600;line-height:1.25;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;min-width:0;
+           padding:6px 14px;border-radius:6px;border:1px solid var(--eq);background:#fff;color:var(--eq);cursor:pointer;transition:background .15s,color .15s,border-color .15s;
+           -webkit-tap-highlight-color:transparent;touch-action:manipulation;-webkit-user-select:none;user-select:none}
+  .cpt-btn svg{width:18px;height:18px;flex:none}
+  /* !important overrides the gray hover and active states of the Quarto theme */
+  :is(.cpt-app,.cpt-dlg) .cpt-btn,:is(.cpt-app,.cpt-dlg) .cpt-btn:focus{background:#fff!important;color:var(--eq)!important;border-color:var(--eq)!important;box-shadow:none!important}
+  @media (hover:hover){:is(.cpt-app,.cpt-dlg) .cpt-btn:hover{background:var(--eq-c)!important;color:var(--eq-osc)!important}}
+  :is(.cpt-app,.cpt-dlg) .cpt-btn:active,:is(.cpt-app,.cpt-dlg) .cpt-btn:is(.cpt-btn-pri,[aria-pressed=true]){background:var(--eq)!important;color:#fff!important}
+  @media (hover:hover){:is(.cpt-app,.cpt-dlg) .cpt-btn:is(.cpt-btn-pri,[aria-pressed=true]):hover{background:var(--eq-osc)!important;border-color:var(--eq-osc)!important}}
+  .cpt .cpt-ic,.cpt .cpt-ic:focus{background:none!important;color:var(--eq)!important;box-shadow:none!important}
+  .cpt .cpt-ic:hover{background:var(--eq-c)!important}
+  .cpt .cpt-ic:active{background:var(--eq)!important;color:#fff!important}
+  .cpt-btn:focus-visible{outline:3px solid var(--eq-c);outline-offset:2px}
+  @media (pointer:coarse){.cpt-btn{min-height:44px}}
+  .cpt .cpt-app .cpt-btn:disabled,.cpt .cpt-dlg .cpt-btn:disabled{background:#f3f6f9!important;border-color:var(--borde)!important;color:#74839a!important;cursor:not-allowed}
+  .cpt-app .cpt-btn{white-space:nowrap}
+  .cpt-btn-g{min-height:48px;padding:8px 20px}
+  .cpt-todo{width:100%}
+
+  /* Form fields */
+  .cpt-f{display:block;font-size:var(--b);font-weight:600;color:var(--marino)}
+  .cpt-in{display:block;font:inherit;font-weight:400;font-size:var(--b);color:#1f2d3d;width:100%;min-width:0;min-height:40px;margin-top:4px;padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;transition:border-color .15s}
+  select.cpt-in{cursor:pointer}
+  .cpt-in::placeholder{color:#74839a;opacity:1}
+  @media (hover:hover){.cpt-in:hover{border-color:var(--azul)}}
+  .cpt-in:focus{outline:none;border-color:var(--azul);box-shadow:inset 0 0 0 1px var(--azul)}
+  .cpt-in.mal{border-color:var(--rojo);box-shadow:inset 0 0 0 1px var(--rojo)}
+  @media (max-width:600px),(pointer:coarse){.cpt-in{font-size:16px}}
+
+  /* Welcome screen */
+  .cpt-ini{display:grid;justify-items:center;text-align:center;padding:44px 20px 48px;border-radius:10px;background:#eef6fb}
+  .cpt-ini h2,.cpt-ini .cpt-ini-t{font-size:var(--l);font-weight:700;color:var(--marino);line-height:1.3;margin:14px 0 6px}
+  .cpt-ini p{max-width:56ch;margin:0 0 22px}
+  .cpt-ini-i{display:block;width:clamp(120px,32vw,168px);height:auto}
+  .cpt-ini-b{display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
+  .cpt .cpt-ini small{display:block;margin-top:18px;font-size:var(--s);color:#526175}
+  @media (max-width:600px){.cpt-ini{padding:30px 16px 34px}.cpt-ini-b{width:100%;max-width:340px;display:grid;justify-content:stretch}}
+
+  /* Toolbars */
+  .cpt-barra{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px;border-radius:10px;background:#eef6fb;margin:0 0 10px}
+  .cpt-busca{position:relative;flex:1 1 220px;min-width:0}
+  .cpt-busca svg{position:absolute;left:11px;top:50%;width:18px;height:18px;transform:translateY(-50%);color:var(--suave);pointer-events:none}
+  .cpt-busca .cpt-in{margin:0;padding-left:37px}
+  .cpt-ordm{display:none;margin:0}
+  .cpt-est{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;min-height:44px;margin:0 0 6px;padding:0 4px}
+  .cpt-est b{font-size:var(--m);font-weight:700;color:var(--marino)}
+  .cpt-est .cpt-btn{min-height:36px}
+  .cpt-est .cpt-fin{margin-left:auto}
+  .cpt .cpt-app .cpt-btn-r{--eq:var(--rojo);--eq-c:var(--rojo-c);--eq-osc:var(--rojo-osc)}
+  @media (max-width:860px){.cpt-barra-j{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.cpt-barra-j .cpt-busca,.cpt-barra-j .cpt-btn-pri{grid-column:1/-1}.cpt-barra-j .cpt-btn{padding:6px 8px}}
+  @media (min-width:601px) and (max-width:860px){.cpt-barra-j{grid-template-columns:repeat(4,minmax(0,1fr))}}
+
+  /* Player table */
+  .cpt-tc{container-type:inline-size}
+  .cpt-tw{overflow:auto;max-height:max(320px,calc(100vh - 262px))}
+  .cpt-t{width:100%;border-collapse:separate;border-spacing:0;font-size:var(--b);margin:0;color:var(--texto)}
+  .cpt .cpt-t :is(th,td,button),.cpt .cpt-fmt :is(th,td){font-size:var(--b)}
+  .cpt .cpt-fmt :is(tr,th,td){background:none}
+  .cpt-t th,.cpt-t td{text-align:left;padding:7px 12px;white-space:nowrap;border:0;border-bottom:1px solid #e8edf2;font-weight:400;background:#fff}
+  .cpt-t th{position:sticky;top:0;z-index:2;padding:0;border-bottom:2px solid var(--marino)}
+  .cpt .cpt-t th button{display:inline-flex;align-items:center;gap:6px;font:inherit;font-weight:600;color:var(--marino)!important;background:none!important;border:0;padding:9px 12px;cursor:pointer;width:100%;text-align:left}
+  .cpt .cpt-t th button:hover{background:var(--azul-c)!important}
+  .cpt-t th button:focus-visible{outline:2px solid var(--azul);outline-offset:-2px}
+  .cpt-t th i{font-style:normal;font-size:10px;color:var(--azul)}
+  .cpt-t th:first-child,.cpt-t td:first-child{width:40px;padding:7px 0 7px 12px}
+  .cpt-t td:last-child{width:48px;padding:2px 8px;text-align:right}
+  .cpt-t .cpt-c-Player{font-weight:600;color:#1f2d3d}
+  .cpt-t .cpt-c-ID{width:70px;font-variant-numeric:tabular-nums}
+  @media (hover:hover){.cpt-t tbody tr:hover td{background:#f3f8fc}}
+  .cpt-t tbody tr.sel td{background:#e3f0f9}
+  .cpt-t input[type=checkbox]{width:18px;height:18px;accent-color:var(--azul);cursor:pointer;vertical-align:middle;margin:0}
+  .cpt-ic{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0;border:0;border-radius:6px;cursor:pointer}
+  .cpt-ic svg{width:18px;height:18px}
+  .cpt-ic:focus-visible{outline:3px solid var(--azul-c)}
+  .cpt-mv{display:none;font-size:var(--s);font-weight:400;color:#526175;white-space:normal}
+  .cpt-vacio{padding:32px 16px;text-align:center;color:#526175;background:#f8fafc;border-radius:10px}
+  @container (max-width:860px){
+    .cpt-tw{max-height:none}
+    .cpt-t thead,.cpt-t td:not(:first-child):not(:last-child):not(.cpt-c-Player){display:none}
+    .cpt-t .cpt-c-Player{white-space:normal;width:auto;padding:9px 12px}
+    .cpt-mv{display:block}
+  }
+  @media (max-width:908px){.cpt-ordm{display:block}}
+
+  /* Random groups */
+  .cpt-lat{display:grid;grid-template-columns:320px minmax(0,1fr);gap:24px;align-items:start}
+  .cpt-opc{display:grid;gap:16px;padding:18px;border-radius:10px;background:#eef6fb}
+  .cpt-h small{font-size:var(--b);font-weight:400;color:#526175}
+  .cpt-paso{display:grid;grid-template-columns:48px minmax(0,1fr) 48px;gap:6px;margin-top:4px}
+  .cpt-paso .cpt-in{margin:0;text-align:center;font-weight:700;font-size:var(--l);min-height:44px}
+  .cpt-paso .cpt-btn{padding:0}
+  .cpt-dos{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:4px}
+  .cpt-dos .cpt-btn{padding:6px}
+  .cpt-pista{font-size:var(--s);line-height:1.45;font-weight:400;color:#526175;margin-top:6px}
+  .cpt-pista.mal{color:var(--rojo-osc);font-weight:500}
+  .cpt-filtros{display:grid;gap:10px}
+  .cpt-chips{display:flex;flex-wrap:wrap;gap:6px}
+  .cpt .cpt-chip{font:inherit;font-size:var(--b);line-height:1.25;padding:6px 13px;min-height:34px;border:1px solid var(--azul);border-radius:999px;background:#fff!important;color:var(--azul-osc)!important;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background .15s}
+  @media (hover:hover){.cpt .cpt-chip:hover{background:var(--azul-c)!important}}
+  .cpt .cpt-chip[aria-pressed=false]{border-color:#cbd5e1;border-style:dashed;background:#f8fafc!important;color:#64748b!important;text-decoration:line-through}
+  .cpt-chip:focus-visible{outline:3px solid var(--azul-c)}
+  @media (pointer:coarse){.cpt .cpt-chip{min-height:40px}}
+  .cpt-res{margin-top:26px;scroll-margin-top:12px}
+  .cpt-res-c{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin:0 0 12px}
+  .cpt-res-c .cpt-h{margin:0}
+  .cpt-res-b{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+  .cpt .cpt-res-b .cpt-in{width:158px;margin:0;border:1px solid #cbd5e1}
+  .cpt-grupos{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:14px;align-items:start}
+  .cpt-g{border-radius:10px;overflow:hidden;background:#f3f6f9;animation:cpt-ent .35s ease-out both}
+  .cpt-g-t{display:flex;justify-content:space-between;align-items:center;gap:8px;color:#fff;font-size:var(--m);font-weight:700;padding:9px 14px}
+  .cpt-g-t b{display:flex;align-items:center;gap:9px;font-weight:700}
+  .cpt-g-t svg{width:20px;height:20px;flex:none}
+  .cpt-g-t span{font-size:var(--s);font-weight:500}
+  .cpt .cpt-g ul{list-style:none;margin:0;padding:6px 14px 10px}
+  .cpt .cpt-g li{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:0;padding:6px 0;border-top:1px solid #e1e7ee;font-weight:500;color:#1f2d3d}
+  .cpt .cpt-g li:first-child{border-top:0}
+  .cpt-g li span{font-size:var(--s);font-weight:400;color:#526175;text-align:right}
+  @keyframes cpt-ent{from{opacity:0;transform:translateY(12px) scale(.98)}to{opacity:1;transform:none}}
+  @media (max-width:900px){.cpt-lat{grid-template-columns:minmax(0,1fr);gap:20px}}
+  @media (max-width:600px){.cpt-res-b{display:grid;grid-template-columns:1fr 1fr;width:100%;margin:0}.cpt .cpt-res-b .cpt-in{width:100%}.cpt-res-b .cpt-btn{padding:6px 8px}}
+  @media (prefers-reduced-motion:reduce){.cpt-g{animation:none}.cpt-btn{transition:none}}
+
+  /* Info tab */
+  .cpt-info{font-size:var(--b)}
+  .cpt-lead{font-size:var(--m);line-height:1.55;max-width:75ch;margin:20px 0 24px!important}
+  .cpt-i2{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:32px;align-items:start}
+  .cpt-h{display:flex;align-items:center;gap:9px;font-size:var(--l);font-weight:700;line-height:1.2;color:var(--marino);margin:0 0 10px}
+  .cpt-h svg{width:22px;height:22px;flex:none;color:var(--azul)}
+  .cpt-guia{list-style:none;margin:0 0 28px!important;padding:0!important}
+  .cpt .cpt-guia>li{display:grid;grid-template-columns:40px minmax(0,1fr);gap:14px;margin:0;padding:11px 0;border-top:1px solid var(--borde)}
+  .cpt .cpt-guia>li:first-child{border-top:0;padding-top:4px}
+  .cpt-gi{display:flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:8px;background:#eef6fb;color:var(--azul)}
+  .cpt-gi svg{width:23px;height:23px}
+  .cpt-guia b.cpt-gt{display:block;font-size:var(--m);line-height:1.25;color:var(--marino)}
+  .cpt-guia ul{margin:3px 0 0!important;padding-left:18px}
+  .cpt-guia ul li{margin:0 0 2px}
+  .cpt-pie{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.8fr);gap:28px 40px;border-top:1px solid var(--borde);padding-top:20px}
+  .cpt-pie .cpt-h{font-size:var(--l)}
+  .cpt-pie{font-size:var(--b)}
+  .cpt-pie section+section{margin-top:22px}
+  .cpt-lic{display:grid;grid-template-columns:1fr 1fr;gap:6px 28px}
+  @media (max-width:600px){.cpt-lic{grid-template-columns:minmax(0,1fr)}}
+  @media (max-width:1000px){.cpt-i2,.cpt-pie{grid-template-columns:minmax(0,1fr)}.cpt-i2{gap:4px}}
+  .cpt-fmt{width:100%;border-collapse:collapse;font-size:var(--b);margin:0 0 12px}
+  .cpt-fmt th,.cpt-fmt td{text-align:left;padding:7px 0;border-bottom:1px solid var(--borde);font-weight:400}
+  .cpt-fmt th{font-weight:600;color:var(--marino);padding-right:16px}
+  .cpt-fmt-c{padding:16px 18px;border-radius:10px;background:#f3f6f9}
+  .cpt-fmt-c .cpt-btn{width:100%;margin-top:8px}
+  @media (max-width:1000px){.cpt-fmt-c{margin-bottom:28px}}
+
+  /* Tooltips */
+  .cpt-tip{position:fixed;z-index:1090;pointer-events:none;width:max-content;max-width:260px;padding:7px 11px;background:#fff;border:1px solid var(--borde);border-radius:6px;box-shadow:0 2px 10px rgba(0,0,0,.18);font-size:var(--s);line-height:1.45;color:var(--texto);text-align:center;white-space:pre-line}
+  .cpt-tip::first-line{font-weight:600}
+
+  /* Notifications, dialogs and drop area */
+  .cpt-aviso{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:1080;display:flex;align-items:center;gap:14px;max-width:min(600px,calc(100vw - 24px));width:max-content;padding:11px 16px;border-radius:8px;color:#fff;background:var(--marino);font-size:var(--b);font-weight:500;box-shadow:0 8px 24px rgba(15,23,42,.28)}
+  .cpt-aviso.mal{background:var(--rojo-osc)}
+  .cpt .cpt-aviso button{font:inherit;font-weight:700;color:var(--pista)!important;background:none!important;border:0;padding:4px 6px;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+  .cpt-dlg{border:0;border-radius:12px;padding:22px 24px;width:min(460px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;color:var(--texto);font-size:var(--b);box-shadow:0 18px 50px rgba(15,23,42,.35)}
+  .cpt-dlg::backdrop{background:rgba(11,53,82,.5)}
+  .cpt-dlg-b{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:20px}
+  .cpt-dlg-b .cpt-btn{min-width:84px}
+  .cpt-form{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px}
+  .cpt-form>*{grid-column:span 3}
+  .cpt-form>.cpt-w2{grid-column:span 2}.cpt-form>.cpt-w4{grid-column:span 4}.cpt-form>.cpt-w6{grid-column:1/-1}
+  .cpt-msg{min-height:22px;margin-top:12px;font-size:var(--b);font-weight:500;color:#1d6b41}
+  .cpt-msg.mal{color:var(--rojo-osc)}
+  .cpt-sol{position:fixed;inset:12px;z-index:1070;display:grid;place-items:center;align-content:center;gap:10px;border:3px dashed var(--azul);border-radius:16px;background:rgba(238,246,251,.95);color:var(--marino);font-size:var(--l);font-weight:700;pointer-events:none}
+  .cpt-sol svg{width:44px;height:44px;color:var(--azul)}
+  `;
+
+  // HTML components
+  const enl = (u, t) => `<a href="${u}"${u.startsWith("http") ? ' target="_blank" rel="noopener"' : ""}>${t}</a>`;
+  const bt = (a, ic, t, cl) => `<button type="button" class="cpt-btn ${cl || ""}" data-a="${a}">${ic}<span>${t}</span></button>`;
+  const ops = (l, v) => l.map(x => `<option${x === v ? " selected" : ""}>${esc(x)}</option>`).join("");
+  const campo = (et, dentro, cl) => `<label class="cpt-f ${cl || ""}">${et}${dentro}</label>`;
+  const conOtro = (c, l) => campo(c, `<select class="cpt-in" data-f="${c}">${ops([...l, "Other"])}</select>`)
+    + `<label class="cpt-f" data-otro="${c}" hidden>Other ${c.toLowerCase()}<input class="cpt-in" data-fo="${c}" type="text" autocomplete="off"></label>`;
+  const cab = (ic, t, s) => `<div class="cpt-h" role="heading" aria-level="2">${ic}<span${s ? ` data-s="${s}"` : ""}>${t}</span></div>`;
+  const paso = (ic, t, l) => `<li><span class="cpt-gi">${ic}</span><div><b class="cpt-gt">${t}</b>${l.length > 1 ? `<ul>${l.map(x => `<li>${x}</li>`).join("")}</ul>` : l[0]}</div></li>`;
+
+  // Info tab
+  const INFO = `<div class="cpt-info">
+    <p class="cpt-lead">RandomTeamsApp is an interactive and free web application that helps coaches and teachers create random groups from a list of players. This tool allows you to load or type your list, leave out the players who are absent, and balance the groups by playing position.</p>
+    <div class="cpt-i2">
+      <div>
+        ${cab(IC.info, "Quick guide")}
+        <ul class="cpt-guia">
+          ${paso(IC.demo, "Try it first", ["Load the demo list to explore the app with 28 fictitious volleyball players"])}
+          ${paso(IC.equipo, "Players", ["Open an Excel or CSV file, drop it anywhere on the page, or add the players one by one", "Click the pencil to modify a player", "Tick one or more players to delete them, with the option to undo", "Click a column name to sort the table", "Renumber the IDs to number all the players again in the current order of the table"])}
+          ${paso(IC.azar, "Random groups", ["Choose the number of groups", "Filter the players by sport, team, category, or position when your list has more than one", "Click a name to leave out a player who is absent, and click again to include them", "“Fully random” ignores the positions", "“By position” shares out each position equally and needs at least one player per position for each group"])}
+          ${paso(IC.bajar, "Save the result", ["Copy the groups to paste them into a message", "Download them as an Excel file with the date in the file name"])}
+          ${paso(IC.candado, "Privacy", ["The list never leaves your device", "It is kept if you reload the page and removed when you close the tab, so download it if you want to use it again"])}
+          ${paso(IC.reset, "Restart app", ["Delete all the players and start again"])}
+        </ul>
+      </div>
+      <div>${cab(IC.archivo, "File format")}
+        <div class="cpt-fmt-c"><p>The file (XLSX, XLS, or CSV) needs these six columns in the first row, in any order.</p>
+          <table class="cpt-fmt"><tbody>${COLS.map(c => `<tr><th scope="row">${c}</th><td>${esc(demo()[0][c])}</td></tr>`).join("")}</tbody></table>
+          <p>Each ID must be a unique number. The easiest way to start is to download the demo file and replace its players with yours.</p>
+          ${bt("bajaDemo", IC.bajar, "Download demo file", "cpt-btn-pri")}${bt("demo", IC.demo, "Load demo list")}</div></div>
+    </div>
+    <div class="cpt-pie">
+      <div><section>${cab(IC.proyecto, "EasySportsApps Project")}
+        <p>RandomTeamsApp is part of the ${enl("https://github.com/EasySportsApps", "EasySportsApps")} project, driven and developed by ${enl("https://orcid.org/0000-0003-3447-395X", "Raúl Hileno, PhD")}. The project focuses on creating practical and innovative digital solutions that address the dynamic needs of professionals in physical activity and sports.</p></section>
+      <section>${cab(IC.sobre, "Feedback")}
+        <p>If you have any suggestions for improvement, feel free to share them in the <b>Discussions</b> section of our ${enl("https://github.com/EasySportsApps", "GitHub repository")} or send us an email at ${enl("mailto:easysportsappsproject@gmail.com", "easysportsappsproject@gmail.com")}.</p></section></div>
+      <section>${cab(IC.licencia, "License")}
+        <p>RandomTeamsApp is licensed under the Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 International License (${enl("https://creativecommons.org/licenses/by-nc-nd/4.0/", "CC BY-NC-ND 4.0")}).</p>
+        <p>You are free to:</p>
+        <ul><li><b>Share</b> — Copy and redistribute the material in any medium or format.</li></ul>
+        <p>Under the following terms:</p>
+        <ul class="cpt-lic">
+          <li><b>Attribution</b> — You must give appropriate credit, provide a link to the license, and indicate if changes were made. You may do so in any reasonable manner, but not in any way that suggests the licensor endorses you or your use.</li>
+          <li><b>NonCommercial</b> — You may not use the material for commercial purposes.</li>
+          <li><b>NoDerivatives</b> — If you remix, transform, or build upon the material, you may not distribute the modified material.</li>
+          <li><b>No additional restrictions</b> — You may not apply legal terms or technological measures that legally restrict others from doing anything the license permits.</li>
+        </ul></section>
+    </div>
+  </div>`;
+
+  // Page layout
+  const inicio = (t, p) => `<div class="cpt-ini">${EQUIPACIONES}<div class="cpt-ini-t" role="heading" aria-level="2">${t}</div><p>${p}</p>
+    <div class="cpt-ini-b">${bt("demo", IC.demo, "Try the demo list", "cpt-btn-pri cpt-btn-g")}${bt("archivo", IC.subir, "Open a file", "cpt-btn-g")}${bt("nuevo", IC.alta, "Add a player", "cpt-btn-g")}</div>
+    <small>You can also drop an Excel or CSV file anywhere on the page</small></div>`;
+
+  const root = document.createElement("div");
+  root.className = "cpt";
+  root.innerHTML = `<style>${CSS}</style>
+    ${[400, 500, 600, 700].map(p => `<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/inter@5.3.2/${p}.css">`).join("")}
+    <header class="cpt-cab">
+      <div class="cpt-marca">${LOGO}<div>
+        <div class="cpt-tit" role="heading" aria-level="1"><span>Random<em>Teams</em>App</span><span class="cpt-ver">v2.0</span></div>
+        <div class="cpt-lema">Create random and balanced groups in seconds</div></div></div>
+      <div class="cpt-cab-d">
+        <div class="cpt-cab-b">
+          <div class="cpt-tabs" role="tablist">
+            <button type="button" class="cpt-btn" role="tab" data-tab="jug" aria-selected="true">${IC.equipo}Players</button>
+            <button type="button" class="cpt-btn" role="tab" data-tab="azar" aria-selected="false">${IC.azar}<span class="cpt-lg">Random groups</span><span class="cpt-sm">Groups</span></button>
+            <button type="button" class="cpt-btn" role="tab" data-tab="info" aria-selected="false">${IC.info}Info</button>
+          </div>
+          <button type="button" class="cpt-btn cpt-rei" data-a="reinicia" data-tip="Delete all players and start again" aria-label="Restart app">${IC.reset}<span>Restart app</span></button>
+        </div>
+        <div class="cpt-enl"><span><span class="cpt-et">Developer: </span>${enl("https://orcid.org/0000-0003-3447-395X", "Raúl Hileno, PhD")}</span>
+          <span><span class="cpt-et">Project: </span>${enl("https://github.com/EasySportsApps", "EasySportsApps")}</span>
+          <span><span class="cpt-et">License: </span>${enl("https://creativecommons.org/licenses/by-nc-nd/4.0/", "CC BY-NC-ND 4.0")}</span></div>
+      </div>
+    </header>
+
+    <div class="cpt-app" data-panel="jug" role="tabpanel">
+      <div data-s="ini1">${inicio("Who is playing today?", "Start with the demo list to see how the app works, open your own file, or add the players one by one.")}</div>
+      <div data-s="lista">
+        <div class="cpt-barra cpt-barra-j">
+          <label class="cpt-busca">${IC.lupa}<input class="cpt-in" type="search" placeholder="Search players" aria-label="Search players" data-s="busca"></label>
+          ${bt("nuevo", IC.alta, "Add player")}${bt("archivo", IC.subir, "Open file")}${bt("bajaLista", IC.bajar, "Download list")}${bt("numera", IC.numerar, "Renumber IDs")}
+          ${bt("ir", IC.azar, "Create groups", "cpt-btn-pri")}
+        </div>
+        <div class="cpt-est"><b data-s="nt" role="status"></b><button type="button" class="cpt-btn cpt-btn-r" data-a="borra">${IC.borrar}<span>Delete</span></button><button type="button" class="cpt-btn" data-a="quita">Clear selection</button>
+          <select class="cpt-in cpt-ordm cpt-fin" style="width:auto" data-s="ordm" aria-label="Sort players by">${COLS.map(c => `<option value="${c}">Sort by ${c}</option>`).join("")}</select>
+          <button type="button" class="cpt-btn cpt-fin" data-a="deshaz">${IC.deshacer}<span>Undo delete</span></button></div>
+        <div class="cpt-tc" data-s="tabla"></div>
+      </div>
+    </div>
+
+    <div class="cpt-app" data-panel="azar" role="tabpanel" hidden>
+      <div data-s="ini2">${inicio("First, you need some players", "Load the demo list to try the groups right now, or bring in your own players.")}</div>
+      <div class="cpt-lat" data-s="azarp">
+        <section class="cpt-opc" aria-label="Options">
+          <div class="cpt-f" role="group" aria-label="Number of groups">Number of groups
+            <div class="cpt-paso"><button type="button" class="cpt-btn" data-k="-1" aria-label="Fewer groups">${IC.menos}</button><input class="cpt-in" type="text" inputmode="numeric" maxlength="3" data-s="k" aria-label="Number of groups"><button type="button" class="cpt-btn" data-k="1" aria-label="More groups">${IC.mas}</button></div></div>
+          <div class="cpt-f" data-s="dist" role="group" aria-label="How to share out the players">How to share out the players
+            <div class="cpt-dos"><button type="button" class="cpt-btn" data-igual="0">Fully random</button><button type="button" class="cpt-btn" data-igual="1">By position</button></div></div>
+          <div class="cpt-filtros" data-s="filtros">${Object.keys(TODOS).map(c => campo(c, `<select class="cpt-in" data-filtro="${c}"></select>`)).join("")}</div>
+          <div>${bt("azar", IC.azar, "Randomize groups", "cpt-btn-pri cpt-btn-g cpt-todo")}<div class="cpt-pista" data-s="pista" role="status"></div></div>
+        </section>
+        <div>
+          ${cab(IC.equipo, "Available players", "nd")}<div data-s="disp"></div>
+          <section class="cpt-res" data-s="rc" hidden>
+            <div class="cpt-res-c">${cab(IC.azar, "Groups", "ng")}
+              <div class="cpt-res-b">${bt("azar", IC.azar, "Shuffle again")}${bt("copia", IC.copiar, "Copy")}<input class="cpt-in" type="date" data-s="fecha" data-tip="Date for the file name" aria-label="Date for the file name">${bt("bajaGrupos", IC.bajar, "Download", "cpt-btn-pri")}</div></div>
+            <div class="cpt-grupos" data-s="grupos"></div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <div class="cpt-app" data-panel="info" role="tabpanel" hidden>${INFO}</div>
+
+    <input type="file" accept=".xlsx,.xls,.csv" data-s="file" hidden>
+    <div class="cpt-sol" hidden>${IC.subir}Drop your file here</div>
+    <div class="cpt-tip" role="tooltip" hidden></div>
+    <div class="cpt-aviso" role="status" hidden></div>
+    <dialog class="cpt-dlg" data-s="dlg"></dialog>
+    <dialog class="cpt-dlg" data-s="form" aria-label="Player details">${cab(IC.alta, "Add player", "ft")}
+      <div class="cpt-form">
+        ${campo("ID", `<input class="cpt-in" data-f="ID" type="text" inputmode="numeric" maxlength="9" autocomplete="off">`, "cpt-w2")}
+        ${campo("Player", `<input class="cpt-in" data-f="Player" type="text" autocomplete="off" spellcheck="false">`, "cpt-w4")}
+        ${campo("Team", `<input class="cpt-in" data-f="Team" type="text" list="cpt-equipos" autocomplete="off"><datalist id="cpt-equipos"></datalist>`, "cpt-w6")}
+        ${conOtro("Sport", Object.keys(POSIC))}${conOtro("Position", [])}${conOtro("Category", CATEG)}
+      </div>
+      <div class="cpt-msg" data-s="msg" role="status"></div>
+      <div class="cpt-dlg-b"><button type="button" class="cpt-btn" data-a="cierra">Close</button><button type="button" class="cpt-btn cpt-btn-pri" data-a="guarda">Add player</button></div>
+    </dialog>`;
+  const S = k => root.querySelector(`[data-s="${k}"]`), F = c => root.querySelector(`[data-f="${c}"]`), FO = c => root.querySelector(`[data-fo="${c}"]`), A = a => root.querySelector(`[data-a="${a}"]`);
+  const FIL = c => root.querySelector(`[data-filtro="${c}"]`);
+
+  // Notifications and confirmation dialog
+  const av = root.querySelector(".cpt-aviso"), dlg = S("dlg"), form = S("form");
+  let tAv = null;
+  function aviso(t, mal, accion) {
+    av.innerHTML = `<span>${esc(t)}</span>${accion ? `<button type="button" data-a="${accion}">Undo</button>` : ""}`;
+    av.classList.toggle("mal", !!mal); av.hidden = false;
+    clearTimeout(tAv); tAv = setTimeout(() => { av.hidden = true; }, mal || accion ? 8000 : 3500);
+  }
+  const pregunta = (t, bot) => new Promise(ok => {
+    dlg.innerHTML = `<p style="margin:0">${esc(t)}</p><div class="cpt-dlg-b">${bot.map((b, i) => `<button type="button" class="cpt-btn ${i === bot.length - 1 ? "cpt-btn-pri" : ""}" value="${i}">${b}</button>`).join("")}</div>`;
+    dlg.returnValue = "0";
+    dlg.onclick = ev => { const b = ev.target.closest("button"); if (b) dlg.close(b.value); else if (ev.target === dlg) dlg.close("0"); };
+    dlg.onclose = () => ok(+dlg.returnValue || 0);
+    dlg.showModal();
+  });
+
+  // Player table
+  const ordenados = () => st.jug.slice().sort((a, b) => (st.asc ? 1 : -1) * cmp(a[st.orden], b[st.orden]) || a.ID - b.ID);
+  const visibles = () => { const q = llano(st.busca.trim()); return ordenados().filter(j => !q || llano(COLS.map(c => j[c]).join(" ")).includes(q)); };
+  function pintarTabla() {
+    const n = st.jug.length, v = visibles(), s = st.sel.size, varios = ["Team", "Category", "Sport"].filter(c => unicos(c).length > 1);
+    S("ini1").hidden = !!n || !!st.borrados.length; S("lista").hidden = !S("ini1").hidden;
+    S("nt").textContent = s ? `${s} selected` : v.length < n ? `${v.length} of ${pl(n, "player")}` : pl(n, "player");
+    A("borra").hidden = A("quita").hidden = !s; A("deshaz").hidden = !st.borrados.length || !!s;
+    S("ordm").value = st.orden; S("ordm").hidden = !!s; S("ordm").classList.toggle("cpt-fin", A("deshaz").hidden);
+    A("numera").disabled = A("bajaLista").disabled = A("ir").disabled = !n;
+    const cont = S("tabla"), t0 = cont.firstElementChild, y = t0 ? t0.scrollTop : 0;
+    cont.innerHTML = !v.length ? `<div class="cpt-vacio">${n ? "No players match your search" : "The list is empty"}</div>`
+      : `<div class="cpt-tw"><table class="cpt-t"><thead><tr><th><input type="checkbox" data-todos aria-label="Select all players" ${v.every(j => st.sel.has(j)) ? "checked" : ""}></th>${COLS.map(c =>
+          `<th${st.orden === c ? ` aria-sort="${st.asc ? "ascending" : "descending"}"` : ""}><button type="button" data-ord="${c}">${c}<i>${st.orden === c ? (st.asc ? "▲" : "▼") : ""}</i></button></th>`).join("")}<th></th></tr></thead><tbody>${v.map(j =>
+          `<tr class="${st.sel.has(j) ? "sel" : ""}"><td><input type="checkbox" data-sel="${j.ID}" aria-label="Select ${esc(j.Player)}" ${st.sel.has(j) ? "checked" : ""}></td>${COLS.map(c =>
+            `<td class="cpt-c-${c}">${esc(j[c])}${c === "Player" ? `<div class="cpt-mv">${[j.Position, ...varios.map(x => j[x]), "ID\u00a0" + j.ID].filter(Boolean).map(esc).join(" · ")}</div>` : ""}</td>`).join("")}<td><button type="button" class="cpt-ic" data-ed="${j.ID}" data-tip="Modify player" aria-label="Modify ${esc(j.Player)}">${IC.editar}</button></td></tr>`).join("")}</tbody></table></div>`;
+    cont.firstElementChild.scrollTop = y;
+  }
+
+  // Player form
+  const mostrarOtro = c => { root.querySelector(`[data-otro="${c}"]`).hidden = F(c).value !== "Other"; };
+  const listaPos = () => { F("Position").innerHTML = ops([...(POSIC[F("Sport").value] || []), "Other"]); mostrarOtro("Position"); };
+  const ponLista = (c, v) => { const hay = [...F(c).options].some(o => o.value === v); F(c).value = hay ? v : "Other"; FO(c).value = hay || v === "Other" ? "" : v; mostrarOtro(c); };
+  const sigID = () => st.jug.reduce((m, j) => Math.max(m, j.ID), 0) + 1;
+  const msg = (t, mal) => { S("msg").textContent = t; S("msg").classList.toggle("mal", !!mal); };
+  function abrirForm(j) {
+    const u = j || st.jug[st.jug.length - 1];
+    st.edita = j || null;
+    S("ft").textContent = j ? "Modify player" : "Add player"; A("guarda").textContent = j ? "Save changes" : "Add player"; A("cierra").textContent = j ? "Cancel" : "Close";
+    form.querySelectorAll(".mal").forEach(x => x.classList.remove("mal")); msg("");
+    F("ID").value = j ? j.ID : sigID(); F("Player").value = j ? j.Player : "";
+    if (u) { ponLista("Sport", u.Sport); listaPos(); ponLista("Position", u.Position); ponLista("Category", u.Category); F("Team").value = u.Team; }
+    av.hidden = true;
+    if (!form.open) form.showModal();
+    F("Player").focus();
+  }
+  function guardar() {
+    const d = {};
+    let falta = null;
+    COLS.forEach(c => {
+      const otro = FO(c) && F(c).value === "Other" && FO(c).value.trim();
+      d[c] = otro || F(c).value.trim();
+      F(c).classList.toggle("mal", !d[c]); if (!d[c] && !falta) falta = F(c);
+    });
+    if (falta) { falta.focus(); return msg("Please fill in the empty fields", true); }
+    d.ID = Number(d.ID);
+    if (st.jug.some(j => j.ID === d.ID && j !== st.edita)) { F("ID").classList.add("mal"); F("ID").focus(); return msg("This ID already exists. Please choose a different one", true); }
+    if (st.edita) { Object.assign(st.edita, d); form.close(); actualizar(); return aviso(`${d.Player} modified`); }
+    st.jug.push(d); actualizar(); abrirForm(); msg(`${d.Player} added. You can add another player`);
+  }
+
+  // File import and export
+  function validar(filas) {
+    const cab = (filas[0] || []).map(x => String(x === null || x === undefined ? "" : x).trim()), ix = COLS.map(c => cab.indexOf(c));
+    const faltan = COLS.filter((c, i) => ix[i] < 0);
+    if (faltan.length) throw new Error(`Missing columns: ${faltan.join(", ")}. The file needs ${COLS.join(", ")}.`);
+    const l = filas.slice(1).map(f => ix.map(i => String(f[i] === null || f[i] === undefined ? "" : f[i]).trim())).filter(f => f.some(Boolean))
+      .map(f => Object.fromEntries(COLS.map((c, i) => [c, f[i]])));
+    if (!l.length) throw new Error("The file has no players.");
+    if (l.some(j => !/^\d+(\.0+)?$/.test(j.ID) || Number(j.ID) < 1)) throw new Error("The ID column contains empty or non-numeric values.");
+    l.forEach(j => { j.ID = Number(j.ID); });
+    if (new Set(l.map(j => j.ID)).size < l.length) throw new Error("The ID column contains duplicate values.");
+    return l;
+  }
+  async function leer(file) {
+    const ext = file.name.split(".").pop().toLowerCase();
+    if (!["xlsx", "xls", "csv"].includes(ext)) throw new Error("Unsupported file type.");
+    const X = await excel(), buf = await file.arrayBuffer();
+    let wb;
+    if (ext === "csv") {   // falls back to the Windows encoding used by Excel
+      let t; try { t = new TextDecoder("utf-8", {fatal: true}).decode(buf); } catch (e) { t = new TextDecoder("windows-1252").decode(buf); }
+      wb = X.read(t, {type: "string", raw: true});
+    } else wb = X.read(buf);
+    return validar(X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header: 1, raw: true, defval: ""}));
+  }
+  async function incorporar(l) {
+    if (st.jug.length) {
+      const r = await pregunta("There are already players in the list. Do you want to replace them or add the new ones?", ["Cancel", "Add to the list", "Replace"]);
+      if (!r) return false;
+      if (r === 1) {
+        const ids = new Set(st.jug.map(j => j.ID)), rep = l.filter(j => ids.has(j.ID)).map(j => j.ID);
+        if (rep.length && !await pregunta(`${pl(rep.length, "ID")} already in use. Do you want to give new IDs to the added players?`, ["Cancel", "Give new IDs"])) return false;
+        if (rep.length) { const m = sigID(); l.forEach((j, i) => { j.ID = m + i; }); }
+        st.jug.push(...l);
+      } else vaciar(l);
+    } else st.jug = l;
+    actualizar(); aviso(`${pl(l.length, "player")} loaded`);
+    return true;
+  }
+  const vaciar = l => { st.jug = l; st.sel.clear(); st.ausentes.clear(); st.borrados = []; st.grupos = null; st.busca = S("busca").value = ""; };
+  const abrir = f => leer(f).then(incorporar).then(ok => { if (ok) irA("jug"); }).catch(e => aviso("Error loading file. " + e.message, true));
+  async function bajar(nombre, fecha, cols, filas) {
+    try {
+      const X = await excel(), wb = X.utils.book_new(), ws = X.utils.aoa_to_sheet([cols, ...filas]), d = new Date();
+      ws["!cols"] = cols.map((c, i) => ({wch: Math.max(c.length, ...filas.map(f => String(f[i]).length)) + 2}));
+      X.utils.book_append_sheet(wb, ws, "Sheet1");
+      const u = URL.createObjectURL(new Blob([X.write(wb, {type: "array", bookType: "xlsx"})], {type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));
+      const a = document.createElement("a"); a.href = u; a.download = `${nombre}${fecha ? `_${fecha.replace(/-/g, "_")}_${dos(d.getHours())}_${dos(d.getMinutes())}` : ""}.xlsx`;
+      a.click(); setTimeout(() => URL.revokeObjectURL(u), 5000);
+    } catch (e) { aviso(e.message, true); }
+  }
+
+  async function copiar() {
+    const t = st.grupos.map((g, i) => `Group ${i + 1}\n${g.map(j => `- ${j.Player}${j.Position ? ` (${j.Position})` : ""}`).join("\n")}`).join("\n\n");
+    try { await navigator.clipboard.writeText(t); }
+    catch (e) { const a = document.createElement("textarea"); a.value = t; root.appendChild(a); a.select(); const ok = document.execCommand("copy"); a.remove(); if (!ok) return aviso("The groups could not be copied", true); }
+    aviso("Groups copied. You can paste them into a message");
+  }
+
+  // Random groups
+  const filtrados = () => st.jug.filter(j => Object.keys(TODOS).every(c => !FIL(c).value || j[c] === FIL(c).value)).sort((a, b) => cmp(a.Player, b.Player));
+  const dentro = () => filtrados().filter(j => !st.ausentes.has(j));
+  const porPos = () => st.igual && !FIL("Position").value;
+  function pintarFiltros() {
+    const hay = Object.keys(TODOS).map(c => {
+      const v = FIL(c).value, l = unicos(c);
+      FIL(c).innerHTML = `<option value="">${TODOS[c]}</option>` + ops(l, v); FIL(c).value = l.length > 1 && l.includes(v) ? v : "";
+      return !(FIL(c).parentElement.hidden = l.length < 2);
+    });
+    S("filtros").hidden = !hay.includes(true);
+  }
+  function problema(d, k) {
+    if (!d.length) return "There are no players available";
+    if (!(k >= 1)) return "Enter the number of groups";
+    if (k > d.length) return `Only ${pl(d.length, "player")} available for ${k} groups`;
+    if (!porPos()) return "";
+    const pocas = [...new Set(d.map(j => j.Position))].sort(cmp).map(p => [p || "No position", d.filter(j => j.Position === p).length]).filter(([, n]) => n < k);
+    return pocas.length ? `Each position needs at least ${pl(k, "player")}. Not enough: ${pocas.map(([p, n]) => `${p} (${n})`).join(", ")}` : "";
+  }
+  function pintarDisp() {
+    const f = filtrados(), d = dentro(), k = st.k, n = d.length, mal = problema(d, k), a = Math.floor(n / k), b = Math.ceil(n / k);
+    S("ini2").hidden = !!st.jug.length; S("azarp").hidden = !st.jug.length;
+    S("nd").innerHTML = `Available players <small>${n < f.length ? `${n} of ${f.length}` : f.length}</small>`;
+    S("disp").innerHTML = !f.length ? `<div class="cpt-vacio">No players match these filters</div>`
+      : `<p>Click a name to leave out a player who is absent.</p><div class="cpt-chips">${f.map(j => `<button type="button" class="cpt-chip" data-aus="${j.ID}" aria-pressed="${!st.ausentes.has(j)}" data-tip="${esc(j.Player)}\n${esc(j.Position)}">${esc(j.Player)}</button>`).join("")}</div>`;
+    S("dist").hidden = !!FIL("Position").value;
+    root.querySelectorAll("[data-igual]").forEach(x => x.setAttribute("aria-pressed", String((x.dataset.igual === "1") === st.igual)));
+    if (document.activeElement !== S("k")) S("k").value = k;
+    root.querySelector('[data-k="-1"]').disabled = k <= 1; root.querySelector('[data-k="1"]').disabled = k >= n;
+    root.querySelectorAll('[data-a="azar"]').forEach(x => { x.disabled = !!mal; });
+    S("pista").textContent = mal || `${pl(n, "player")} in ${pl(k, "group")} of ${a === b ? a : `${a} or ${b}`}`; S("pista").classList.toggle("mal", !!mal);
+  }
+  function pintarGrupos() {
+    S("rc").hidden = !st.grupos;
+    if (!st.grupos) return;
+    S("ng").innerHTML = `Groups <small>${st.grupos.length}</small>`;
+    S("grupos").innerHTML = st.grupos.map((x, i) => `<div class="cpt-g" style="animation-delay:${Math.min(i, 12) * 45}ms"><div class="cpt-g-t" style="background:${COLG[i % COLG.length]}"><b>${PETO}Group ${i + 1}</b><span>${pl(x.length, "player")}</span></div><ul>${x.map(j => `<li>${esc(j.Player)}<span>${esc(j.Position)}</span></li>`).join("")}</ul></div>`).join("");
+  }
+  function sortear() {
+    const d = dentro();
+    if (problema(d, st.k)) return;
+    st.grupos = repartir(d, st.k, porPos()).map(g => g.map(j => ({...j})));
+    pintarGrupos();
+    if (S("rc").getBoundingClientRect().top > innerHeight - 220) S("rc").scrollIntoView({behavior: "smooth", block: "start"});
+  }
+
+  // Refresh everything after a change in the list
+  function actualizar() {
+    S("form").querySelector("datalist").innerHTML = unicos("Team").map(t => `<option value="${esc(t)}">`).join("");
+    pintarTabla(); pintarFiltros(); pintarDisp(); pintarGrupos(); recordar();
+  }
+  function irA(t) {
+    root.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === t)));
+    root.querySelectorAll("[data-panel]").forEach(p => { p.hidden = p.dataset.panel !== t; });
+    if (root.getBoundingClientRect().top < 0) root.scrollIntoView({block: "start"});
+  }
+
+  // Button actions
+  const porID = id => st.jug.find(j => j.ID === +id);
+  const ACC = {
+    demo: () => { const p = !root.querySelector('[data-panel="info"]').hidden; incorporar(demo()).then(ok => { if (ok && p) irA("jug"); }); },
+    archivo: () => S("file").click(),
+    nuevo: () => { irA("jug"); abrirForm(); },
+    guarda: guardar,
+    cierra: () => form.close(),
+    ir: () => irA("azar"),
+    quita: () => { st.sel.clear(); pintarTabla(); },
+    borra: () => {
+      const l = st.jug.filter(j => st.sel.has(j));
+      st.borrados.push(l); st.jug = st.jug.filter(j => !st.sel.has(j)); st.sel.clear();
+      actualizar(); aviso(`${pl(l.length, "player")} deleted`, false, "deshaz");
+    },
+    deshaz: () => {
+      const l = st.borrados.pop();
+      if (!l) return;
+      const nuevos = l.filter(j => porID(j.ID));
+      l.forEach(j => { if (porID(j.ID)) j.ID = sigID(); st.jug.push(j); });
+      actualizar(); aviso(`${pl(l.length, "player")} restored${nuevos.length ? `, ${nuevos.length} with a new ID` : ""}`);
+    },
+    numera: async () => {
+      if (!await pregunta("Do you want to renumber all player IDs according to the current order of the table?", ["Cancel", "Renumber"])) return;
+      ordenados().forEach((j, i) => { j.ID = i + 1; });
+      actualizar(); aviso("Player IDs renumbered");
+    },
+    bajaLista: () => bajar("players_list", hoy(), COLS, ordenados().map(j => COLS.map(c => j[c]))),
+    bajaDemo: () => bajar("player_list_demo", "", COLS, demo().map(j => COLS.map(c => j[c]))),
+    azar: sortear,
+    copia: copiar,
+    bajaGrupos: () => bajar("groups_randomized", S("fecha").value || hoy(), [...COLS, "Assigned group"], st.grupos.flatMap((g, i) => g.map(j => [...COLS.map(c => j[c]), "Group " + (i + 1)]))),
+    reinicia: async () => {
+      if (st.jug.length && !await pregunta("Do you want to restart the app? This will delete all players.", ["Cancel", "Restart"])) return;
+      vaciar([]); Object.assign(st, {orden: "ID", asc: true, igual: false, k: 2}); S("fecha").value = hoy();
+      F("Sport").selectedIndex = F("Category").selectedIndex = 0; F("Team").value = ""; ["Sport", "Category", "Position"].forEach(c => { FO(c).value = ""; mostrarOtro(c); }); listaPos();
+      actualizar(); irA("jug");
+    }
+  };
+  const foco = q => { const e = root.querySelector(q); if (e) e.focus({preventScroll: true}); };
+  root.addEventListener("click", ev => {
+    if (ev.target === form) return form.close();
+    const b = ev.target.closest("button");
+    if (!b || b.disabled || dlg.contains(b)) return;
+    verTip(null);
+    if (ev.detail > 0) b.blur();
+    const d = b.dataset, teclado = ev.detail === 0;
+    if (d.a) { if (b.closest(".cpt-aviso")) av.hidden = true; ACC[d.a](); }
+    else if (d.tab) irA(d.tab);
+    else if (d.ord) { st.asc = st.orden === d.ord ? !st.asc : true; st.orden = d.ord; pintarTabla(); if (teclado) foco(`[data-ord="${d.ord}"]`); }
+    else if (d.ed) abrirForm(porID(d.ed));
+    else if (d.aus) { const j = porID(d.aus); if (!st.ausentes.delete(j)) st.ausentes.add(j); pintarDisp(); if (teclado) foco(`[data-aus="${d.aus}"]`); }
+    else if (d.igual) { st.igual = d.igual === "1"; pintarDisp(); recordar(); }
+    else if (d.k) { st.k = Math.max(1, (st.k || 0) + +d.k); pintarDisp(); recordar(); }
+  });
+
+  // Form fields, filters and file input
+  root.addEventListener("input", ev => {
+    const i = ev.target;
+    if (i.inputMode === "numeric") { const v = i.value.replace(/\D/g, "").replace(/^0+/, ""); if (v !== i.value) i.value = v; }
+    if (i === S("busca")) { st.busca = i.value; pintarTabla(); }
+    else if (i === S("k")) { st.k = +i.value; pintarDisp(); }
+    i.classList.remove("mal");
+  });
+  root.addEventListener("change", ev => {
+    const i = ev.target, d = i.dataset;
+    if (i.type === "file") { if (i.files[0]) abrir(i.files[0]); i.value = ""; }
+    else if (d.sel) { const j = porID(d.sel); if (i.checked) st.sel.add(j); else st.sel.delete(j); pintarTabla(); foco(`[data-sel="${d.sel}"]`); }
+    else if (d.todos !== undefined) { visibles().forEach(j => i.checked ? st.sel.add(j) : st.sel.delete(j)); pintarTabla(); }
+    else if (i === S("ordm")) { st.orden = i.value; st.asc = true; pintarTabla(); }
+    else if (d.f === "Sport") { mostrarOtro("Sport"); listaPos(); }
+    else if (d.f === "Category" || d.f === "Position") mostrarOtro(d.f);
+    else if (d.filtro) pintarDisp();
+    else if (i === S("k")) { if (!st.k) st.k = 1; i.value = st.k; pintarDisp(); recordar(); }
+  });
+  root.addEventListener("keydown", ev => {
+    if (ev.key !== "Enter" || ev.target.tagName !== "INPUT") return;
+    if (form.contains(ev.target)) { ev.preventDefault(); guardar(); }
+    else if (ev.target === S("k")) { ev.preventDefault(); sortear(); }
+  });
+
+  // Drag and drop
+  const sol = root.querySelector(".cpt-sol"), conArchivo = ev => ev.dataTransfer && [...ev.dataTransfer.types].includes("Files");
+  const arrastre = {
+    dragover: ev => { if (conArchivo(ev)) { ev.preventDefault(); sol.hidden = false; } },
+    dragleave: ev => { if (!ev.relatedTarget) sol.hidden = true; },
+    drop: ev => { if (conArchivo(ev)) { ev.preventDefault(); sol.hidden = true; if (ev.dataTransfer.files[0]) abrir(ev.dataTransfer.files[0]); } }
+  };
+  Object.entries(arrastre).forEach(([e, f]) => window.addEventListener(e, f));
+
+  // Tooltips
+  const tip = root.querySelector(".cpt-tip");
+  const verTip = el => {
+    if (!el) { tip.hidden = true; return; }
+    tip.textContent = el.dataset.tip; tip.hidden = false;
+    const b = el.getBoundingClientRect(), t = tip.getBoundingClientRect();
+    tip.style.left = Math.max(8, Math.min(document.documentElement.clientWidth - t.width - 8, b.left + b.width / 2 - t.width / 2)) + "px";
+    tip.style.top = (b.top - t.height - 7 > 4 ? b.top - t.height - 7 : b.bottom + 7) + "px";
+  };
+  root.addEventListener("pointerover", ev => { const el = ev.target.closest("[data-tip]"); verTip(ev.pointerType === "touch" && el && el.tagName === "BUTTON" ? null : el); });
+  root.addEventListener("pointerleave", () => verTip(null));
+  root.addEventListener("focusin", ev => { const el = ev.target.closest("[data-tip]"); if (el && el.matches(":focus-visible")) verTip(el); });
+  root.addEventListener("focusout", () => verTip(null));
+  const ocultarTip = () => verTip(null);
+  window.addEventListener("scroll", ocultarTip, {passive: true, capture: true});
+  invalidation.then(() => window.removeEventListener("scroll", ocultarTip, {capture: true}));
+
+  invalidation.then(() => { clearTimeout(tAv); Object.entries(arrastre).forEach(([e, f]) => window.removeEventListener(e, f)); });
+
+  // Browser tab icon
+  document.querySelectorAll('link[rel~="icon"]').forEach(x => x.remove());
+  document.head.insertAdjacentHTML("beforeend", `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 96 96"><rect x="-8" y="-8" width="96" height="96" rx="20" fill="#0b3552"/>${MARCA}</svg>`)}">`);
+
+  // Initial render
+  listaPos(); S("fecha").value = hoy(); actualizar();
+  excel().catch(() => {});
+  return root;
+}
+```
