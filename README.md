@@ -2,7 +2,7 @@
 
 ## <img src="https://img.icons8.com/ios-filled/24/000000/internet.png"/> Online access to RandomTeamsApp
 
-[RandomTeamsApp v1.0](https://easysportsapps.shinyapps.io/randomteamsapp/)
+[RandomTeamsApp v2.0](https://easysportsapps-random-teams-app.share.connect.posit.cloud/)
 
 ## <img src="https://img.icons8.com/ios-filled/24/000000/youtube--v1.png"/> How to use RandomTeamsApp in 1 minute
 
